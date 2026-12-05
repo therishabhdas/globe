@@ -1,121 +1,163 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+import urllib.error
+import urllib.request
+
 import cv2
 import mediapipe as mp
-import time
-import math
+from mediapipe.tasks import python as mp_tasks
+from mediapipe.tasks.python import vision
+import numpy as np
 
-class handDetector():
-    def __init__(self, mode=False, maxHands=2, modelComplexity=1, detectionCon=0.5, trackCon=0.5):
-        self.mode = mode
-        self.maxHands = maxHands
-        self.modelComplex = modelComplexity
-        self.detectionCon = detectionCon
-        self.trackCon = trackCon
+MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+    "hand_landmarker/float16/1/hand_landmarker.task"
+)
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parent / "models" / "hand_landmarker.task"
 
-        self.mpHands = mp.solutions.hands
-        self.hands = self.mpHands.Hands(self.mode, self.maxHands, self.modelComplex, self.detectionCon, self.trackCon)
+# Standard MediaPipe 21-landmark hand skeleton connections.
+HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (5, 9), (9, 10), (10, 11), (11, 12),
+    (9, 13), (13, 14), (14, 15), (15, 16),
+    (13, 17), (17, 18), (18, 19), (19, 20),
+    (0, 17),
+)
 
-        self.mpDraw = mp.solutions.drawing_utils
 
-        self.tipIds = [4, 8, 12, 16, 20]
+@dataclass(frozen=True)
+class HandLandmarks:
+    """Normalized landmarks (x, y, z) for a single detected hand."""
+
+    landmarks: tuple[tuple[float, float, float], ...]
+    handedness: str = "Unknown"
 
 
-    def findHands(self, img, draw=True):
-        imgRGB = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        self.results = self.hands.process(imgRGB)
-        #print(self.results.multi_hand_landmarks)
+def ensure_hand_landmarker_model(
+    model_path: str | Path = DEFAULT_MODEL_PATH,
+    model_url: str = MODEL_URL,
+) -> Path:
+    """Ensure the MediaPipe Hand Landmarker .task model exists and is non-empty."""
+    target = Path(model_path)
+    if target.exists() and target.is_file() and target.stat().st_size > 0:
+        return target
 
-        if self.results.multi_hand_landmarks:
-            for handLms in self.results.multi_hand_landmarks:
-                if draw:
-                    self.mpDraw.draw_landmarks(img, handLms, self.mpHands.HAND_CONNECTIONS)
-        return img
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".task.tmp")
+    try:
+        urllib.request.urlretrieve(model_url, tmp_path)
+        if not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            raise RuntimeError(
+                f"Downloaded hand landmarker model at '{tmp_path}' is empty."
+            )
+        tmp_path.replace(target)
+    except (urllib.error.URLError, OSError, RuntimeError) as exc:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Failed to download MediaPipe hand landmarker model from '{model_url}' "
+            f"to '{target}': {exc}"
+        ) from exc
 
-    def findPosition(self, img, handNo = 0, draw=True):
-        self.lmList = []
-        xList, yList = [], []
-        bbox = ()
+    return target
 
-        if self.results.multi_hand_landmarks:
-            myHand = self.results.multi_hand_landmarks[handNo]
-            for id, lm in enumerate(myHand.landmark):
-                # print(id,lm)
-                h, w, c = img.shape
-                cx, cy = int(lm.x * w), int(lm.y * h)
-                # print(id, cx, cy)
-                self.lmList.append([id, cx, cy])
-                xList.append(cx)
-                yList.append(cy)
-                if draw:
-                    cv2.circle(img, (cx, cy), 5, (10, 240, 5), cv2.FILLED)
 
-            # Calculate bounding box
-            xmin, xmax = min(xList), max(xList)
-            ymin, ymax = min(yList), max(yList)
-            bbox = xmin, ymin, xmax, ymax
+class HandTracker:
+    """Tracks up to two hands using MediaPipe Hand Landmarker Tasks API."""
 
-            if draw:
-                cv2.rectangle(img, (xmin-15, ymin-15), (xmax+15, ymax+15), (0, 255, 0), 2)
+    def __init__(
+        self,
+        model_path: str | Path = DEFAULT_MODEL_PATH,
+        num_hands: int = 2,
+        min_hand_detection_confidence: float = 0.5,
+        min_hand_presence_confidence: float = 0.5,
+        min_tracking_confidence: float = 0.5,
+    ) -> None:
+        resolved_model = ensure_hand_landmarker_model(model_path)
+        base_options = mp_tasks.BaseOptions(model_asset_path=str(resolved_model))
+        options = vision.HandLandmarkerOptions(
+            base_options=base_options,
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=num_hands,
+            min_hand_detection_confidence=min_hand_detection_confidence,
+            min_hand_presence_confidence=min_hand_presence_confidence,
+            min_tracking_confidence=min_tracking_confidence,
+        )
+        self._landmarker = vision.HandLandmarker.create_from_options(options)
+        self._last_timestamp_ms = -1
 
-        return self.lmList, bbox
+    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> list[HandLandmarks]:
+        """Detect hands in a BGR frame and return normalized landmarks."""
+        if frame_bgr is None or frame_bgr.size == 0:
+            return []
 
-    def fingersUp(self):
-        fingers = []
+        if timestamp_ms <= self._last_timestamp_ms:
+            timestamp_ms = self._last_timestamp_ms + 1
+        self._last_timestamp_ms = timestamp_ms
 
-        # thumb
-        if self.lmList[4][1] < self.lmList[17][1]:
-            if self.lmList[self.tipIds[0]][1] < self.lmList[self.tipIds[0] - 1][1]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
-        else:
-            if self.lmList[self.tipIds[0]][1] > self.lmList[self.tipIds[0] - 1][1]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = self._landmarker.detect_for_video(mp_image, timestamp_ms)
 
-        # other fingers
-        for Id in range(1, 5):
-            if self.lmList[self.tipIds[Id]][2] < self.lmList[self.tipIds[Id] - 2][2]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
+        hands: list[HandLandmarks] = []
+        if not result.hand_landmarks:
+            return hands
 
-        return fingers
+        handedness_list = result.handedness or []
+        for idx, hand_lms in enumerate(result.hand_landmarks):
+            label = "Unknown"
+            if idx < len(handedness_list) and handedness_list[idx]:
+                label = handedness_list[idx][0].category_name or "Unknown"
+            coords = tuple((float(lm.x), float(lm.y), float(lm.z)) for lm in hand_lms)
+            hands.append(HandLandmarks(landmarks=coords, handedness=label))
 
-    def findDistance(self, p1, p2, img, draw=True, r=6, t=3):
-        x1, y1 = self.lmList[p1][1:]
-        x2, y2 = self.lmList[p2][1:]
-        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        return hands
 
-        if draw:
-            cv2.line(img, (x1, y1), (x2, y2), (255, 0, 0), t)
-            cv2.circle(img, (cx, cy), r, (250, 250, 250), cv2.FILLED)
+    def draw_hands(
+        self,
+        frame_bgr: np.ndarray,
+        hands: Sequence[HandLandmarks],
+    ) -> np.ndarray:
+        """Draw clean hand skeletons over the frame."""
+        if frame_bgr is None or frame_bgr.size == 0 or not hands:
+            return frame_bgr
 
-        length = math.hypot(x2 - x1, y2 - y1)
+        height, width = frame_bgr.shape[:2]
+        for hand in hands:
+            points: list[tuple[int, int]] = []
+            for x, y, _ in hand.landmarks:
+                px = int(np.clip(round(x * width), 0, width - 1))
+                py = int(np.clip(round(y * height), 0, height - 1))
+                points.append((px, py))
 
-        return length, img, [x1, y1, x2, y2, cx, cy]
+            for start_idx, end_idx in HAND_CONNECTIONS:
+                if start_idx < len(points) and end_idx < len(points):
+                    cv2.line(
+                        frame_bgr,
+                        points[start_idx],
+                        points[end_idx],
+                        (210, 210, 210),
+                        2,
+                        cv2.LINE_AA,
+                    )
 
-def main():
-    pTime = 0
-    cTime = 0
-    cap = cv2.VideoCapture(0)
-    detector = handDetector()
-    while True:
-        success, img = cap.read()
-        img = cv2.flip(img, 1)
-        img = detector.findHands(img)
-        lmList, bbox = detector.findPosition(img)
-        if lmList:
-            print(lmList[0])
+            for px, py in points:
+                cv2.circle(frame_bgr, (px, py), 3, (255, 255, 255), -1, cv2.LINE_AA)
 
-        cTime = time.time()
-        fps = 1 / (cTime - pTime)
-        pTime = cTime
+        return frame_bgr
 
-        cv2.putText(img, str(int(fps)), (50, 50), cv2.FONT_HERSHEY_DUPLEX, 1, (240, 10, 120), 2)
+    def close(self) -> None:
+        """Release MediaPipe landmarker resources."""
+        if self._landmarker is not None:
+            self._landmarker.close()
+            self._landmarker = None
 
-        cv2.imshow("Image", img)
-        cv2.waitKey(1)
+    def __enter__(self) -> HandTracker:
+        return self
 
-if __name__ == "__main__":
-    main()
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
