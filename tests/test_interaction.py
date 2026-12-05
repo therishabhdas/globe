@@ -1,5 +1,6 @@
 import pytest
 
+from HandTrackingModule import HandLandmarks
 from src.interaction import TwoHandGlobeController, compute_two_hand_target
 
 
@@ -118,3 +119,31 @@ def test_two_hand_controller_invalid_dimensions():
     controller = TwoHandGlobeController()
     with pytest.raises(ValueError):
         controller.update([], 0, 480)
+
+
+def test_two_hand_controller_handedness_order_invariance():
+    controller = TwoHandGlobeController(smoothing=1.0)
+    left_hand = HandLandmarks(landmarks=tuple(_make_hand(0.3, 0.5, pinch_gap=0.01)), handedness="Left")
+    right_hand = HandLandmarks(landmarks=tuple(_make_hand(0.7, 0.5, pinch_gap=0.01)), handedness="Right")
+
+    t1 = controller.update([left_hand, right_hand], 1000, 500)
+    t2 = controller.update([right_hand, left_hand], 1000, 500)
+    assert t1.visible is True and t2.visible is True
+    assert t1.center_px == pytest.approx(t2.center_px)
+    assert t1.radius_px == pytest.approx(t2.radius_px)
+
+
+def test_two_hand_controller_deadzone_stabilizes_micro_jitter():
+    controller = TwoHandGlobeController(
+        smoothing=0.5, position_deadzone_px=5.0, radius_deadzone_px=5.0
+    )
+    h1 = _make_hand(0.3, 0.5, pinch_gap=0.01)
+    h2 = _make_hand(0.7, 0.5, pinch_gap=0.01)
+    t1 = controller.update([h1, h2], 1000, 500)
+
+    # 1px jitter in both hands should be ignored by deadzone.
+    h1_jitter = _make_hand(0.301, 0.5, pinch_gap=0.01)
+    h2_jitter = _make_hand(0.701, 0.5, pinch_gap=0.01)
+    t2 = controller.update([h1_jitter, h2_jitter], 1000, 500)
+    assert t2.center_px == pytest.approx(t1.center_px)
+    assert t2.radius_px == pytest.approx(t1.radius_px)

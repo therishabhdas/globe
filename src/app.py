@@ -75,10 +75,17 @@ def run_app(camera_index: int = 0) -> None:
         )
         screen_res = _get_screen_resolution()
 
+        MAX_CONSECUTIVE_FAILURES = 30
+        consecutive_failures = 0
+
         while True:
             ok, frame = cap.read()
             if not ok or frame is None:
+                consecutive_failures += 1
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    break
                 continue
+            consecutive_failures = 0
 
             frame = cv2.flip(frame, 1)
             height, width = frame.shape[:2]
@@ -88,7 +95,7 @@ def run_app(camera_index: int = 0) -> None:
             tracker.draw_hands(frame, hands)
 
             transform = controller.update(
-                [hand.landmarks for hand in hands],
+                hands,
                 frame_width=width,
                 frame_height=height,
             )

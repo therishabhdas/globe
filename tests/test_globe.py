@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 import pytest
 
@@ -35,3 +36,21 @@ def test_globe_invalid_inputs():
 
     with pytest.raises(ValueError):
         EarthGlobeRenderer(texture_path=DEFAULT_TEXTURE_PATH, internal_size=8)
+
+
+def test_globe_vertical_texture_orientation_north_top_south_bottom(tmp_path):
+    # Create a synthetic equirectangular texture: top half blue (North), bottom half red (South).
+    tex = np.zeros((64, 128, 3), dtype=np.uint8)
+    tex[:32, :, 0] = 255  # Blue in BGR (North)
+    tex[32:, :, 2] = 255  # Red in BGR (South)
+    tex_path = tmp_path / "hemi.png"
+    cv2.imwrite(str(tex_path), tex)
+
+    renderer = EarthGlobeRenderer(texture_path=tex_path, internal_size=64)
+    img = renderer.render(yaw=0.0, pitch=0.0)
+
+    # Top hemisphere pixel (y=16, x=32) should be predominantly blue; bottom (y=48, x=32) red.
+    top_bgr = img[16, 32, :3]
+    bottom_bgr = img[48, 32, :3]
+    assert top_bgr[0] > top_bgr[2]
+    assert bottom_bgr[2] > bottom_bgr[0]
