@@ -22,7 +22,6 @@ def compute_two_hand_target(
     frame_width: int,
     frame_height: int,
     scale_factor: float = 0.45,
-    min_radius_px: float = 30.0,
     max_radius_px: float = 320.0,
 ) -> tuple[tuple[float, float], float]:
     """Compute target (center_px, radius_px) from two normalized pinch points."""
@@ -36,7 +35,7 @@ def compute_two_hand_target(
 
     center = (0.5 * (ax + bx), 0.5 * (ay + by))
     distance = math.hypot(bx - ax, by - ay)
-    radius = max(min_radius_px, min(max_radius_px, distance * scale_factor))
+    radius = min(max_radius_px, max(0.0, distance * scale_factor))
     return center, radius
 
 
@@ -49,7 +48,6 @@ class TwoHandGlobeController:
         enter_threshold: float = 0.35,
         exit_threshold: float = 0.48,
         scale_factor: float = 0.45,
-        min_radius_px: float = 30.0,
         max_radius_px: float = 320.0,
     ) -> None:
         if not 0.0 < smoothing <= 1.0:
@@ -57,7 +55,6 @@ class TwoHandGlobeController:
 
         self.smoothing = smoothing
         self.scale_factor = scale_factor
-        self.min_radius_px = min_radius_px
         self.max_radius_px = max_radius_px
 
         self._detectors = [
@@ -106,7 +103,6 @@ class TwoHandGlobeController:
             frame_width=frame_width,
             frame_height=frame_height,
             scale_factor=self.scale_factor,
-            min_radius_px=self.min_radius_px,
             max_radius_px=self.max_radius_px,
         )
 

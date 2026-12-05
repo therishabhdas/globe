@@ -131,10 +131,10 @@ class EarthGlobeRenderer:
         pitch: float = 0.0,
     ) -> np.ndarray:
         """Render and alpha-composite the globe onto frame_bgr with edge clipping."""
-        if frame_bgr is None or frame_bgr.size == 0 or radius_px < 1.0:
+        if frame_bgr is None or frame_bgr.size == 0 or radius_px < 0.0:
             return frame_bgr
 
-        diameter = max(2, int(round(radius_px * 2.0)))
+        diameter = max(1, int(round(radius_px * 2.0)))
         globe_bgra = self.render(yaw=yaw, pitch=pitch)
         if diameter != self.internal_size:
             interp = cv2.INTER_AREA if diameter < self.internal_size else cv2.INTER_LINEAR

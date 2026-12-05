@@ -19,11 +19,73 @@ def test_compute_two_hand_target_midpoint_and_clamped_radius():
         frame_width=800,
         frame_height=600,
         scale_factor=0.5,
-        min_radius_px=30.0,
         max_radius_px=300.0,
     )
     assert center == pytest.approx((400.0, 300.0))
     assert radius == pytest.approx(200.0)
+
+
+def test_compute_two_hand_target_zero_and_proportional_sizing():
+    # Meeting pinch points -> radius 0 (no minimum-size clamp).
+    center, radius_zero = compute_two_hand_target(
+        (0.5, 0.5),
+        (0.5, 0.5),
+        frame_width=800,
+        frame_height=600,
+        scale_factor=0.45,
+    )
+    assert center == pytest.approx((400.0, 300.0))
+    assert radius_zero == pytest.approx(0.0)
+
+    # Small separation -> tiny radius below any old minimum clamp.
+    _, radius_small = compute_two_hand_target(
+        (0.49, 0.5),
+        (0.51, 0.5),
+        frame_width=800,
+        frame_height=600,
+        scale_factor=0.45,
+    )
+    assert 0.0 < radius_small < 10.0
+
+    # Larger separation -> proportionally larger radius.
+    _, radius_large = compute_two_hand_target(
+        (0.3, 0.5),
+        (0.7, 0.5),
+        frame_width=800,
+        frame_height=600,
+        scale_factor=0.45,
+    )
+    assert radius_large > radius_small
+
+
+def test_two_hand_controller_expand_shrink_and_release():
+    controller = TwoHandGlobeController(smoothing=1.0)
+    hand_a = _make_hand(0.5, 0.5, pinch_gap=0.01)
+    hand_b = _make_hand(0.5, 0.5, pinch_gap=0.01)
+
+    # Both pinching at same point -> visible with near-zero radius.
+    t0 = controller.update([hand_a, hand_b], 1000, 500)
+    assert t0.visible is True
+    assert t0.radius_px == pytest.approx(0.0)
+
+    # Move hands apart -> radius increases.
+    hand_a_wide = _make_hand(0.3, 0.5, pinch_gap=0.01)
+    hand_b_wide = _make_hand(0.7, 0.5, pinch_gap=0.01)
+    t_wide = controller.update([hand_a_wide, hand_b_wide], 1000, 500)
+    assert t_wide.visible is True
+    assert t_wide.radius_px > t0.radius_px
+
+    # Move hands closer -> radius decreases.
+    hand_a_close = _make_hand(0.45, 0.5, pinch_gap=0.01)
+    hand_b_close = _make_hand(0.55, 0.5, pinch_gap=0.01)
+    t_close = controller.update([hand_a_close, hand_b_close], 1000, 500)
+    assert t_close.visible is True
+    assert t_close.radius_px < t_wide.radius_px
+
+    # Release either pinch -> hidden.
+    hand_b_open = _make_hand(0.55, 0.5, pinch_gap=0.2)
+    t_rel = controller.update([hand_a_close, hand_b_open], 1000, 500)
+    assert t_rel.visible is False
 
 
 def test_two_hand_controller_visibility_smoothing_and_release():
