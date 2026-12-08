@@ -10,6 +10,7 @@ import numpy as np
 from HandTrackingModule import HandTracker
 from src.globe import EarthGlobeRenderer
 from src.interaction import TwoHandGlobeController
+from src.rotation import GlobeRotationController
 
 WINDOW_NAME = "3D Earth Globe"
 
@@ -63,9 +64,11 @@ def run_app(camera_index: int = 0) -> None:
         tracker = HandTracker(num_hands=2)
         renderer = EarthGlobeRenderer()
         controller = TwoHandGlobeController()
+        rotation_controller = GlobeRotationController()
 
         yaw = 0.0
         pitch = 0.2
+        last_time = time.monotonic()
 
         cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
         cv2.setWindowProperty(
@@ -89,7 +92,10 @@ def run_app(camera_index: int = 0) -> None:
 
             frame = cv2.flip(frame, 1)
             height, width = frame.shape[:2]
-            timestamp_ms = int(time.monotonic() * 1000)
+            now = time.monotonic()
+            dt = now - last_time
+            last_time = now
+            timestamp_ms = int(now * 1000)
 
             hands = tracker.detect(frame, timestamp_ms)
             tracker.draw_hands(frame, hands)
@@ -99,6 +105,12 @@ def run_app(camera_index: int = 0) -> None:
                 frame_width=width,
                 frame_height=height,
             )
+            roll = rotation_controller.update(
+                transform.visible,
+                transform.pinch_a,
+                transform.pinch_b,
+                dt=dt,
+            )
             if transform.visible:
                 renderer.composite_onto_frame(
                     frame,
@@ -106,6 +118,7 @@ def run_app(camera_index: int = 0) -> None:
                     radius_px=transform.radius_px,
                     yaw=yaw,
                     pitch=pitch,
+                    roll=roll,
                 )
 
             display_frame = (
@@ -122,6 +135,7 @@ def run_app(camera_index: int = 0) -> None:
                 break
             if key in (ord("r"), ord("R")):
                 controller.reset()
+                rotation_controller.reset()
                 yaw = 0.0
                 pitch = 0.2
     finally:

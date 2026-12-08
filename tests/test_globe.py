@@ -18,6 +18,9 @@ def test_globe_render_shape_alpha_and_rotation():
     img_rot = renderer.render(yaw=1.2, pitch=0.3)
     assert not np.array_equal(img0[:, :, :3], img_rot[:, :, :3])
 
+    img_roll = renderer.render(yaw=0.0, pitch=0.0, roll=0.8)
+    assert not np.array_equal(img0[:, :, :3], img_roll[:, :, :3])
+
 
 def test_globe_composite_clips_at_frame_edges():
     renderer = EarthGlobeRenderer(texture_path=DEFAULT_TEXTURE_PATH, internal_size=64)

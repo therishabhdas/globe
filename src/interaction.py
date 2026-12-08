@@ -14,6 +14,8 @@ class GlobeTransform:
     visible: bool
     center_px: tuple[float, float]
     radius_px: float
+    pinch_a: tuple[float, float] | None = None
+    pinch_b: tuple[float, float] | None = None
 
 
 def compute_two_hand_target(
@@ -163,4 +165,6 @@ class TwoHandGlobeController:
             visible=True,
             center_px=self._center_px,
             radius_px=self._radius_px,
+            pinch_a=res_a.pinch_point,
+            pinch_b=res_b.pinch_point,
         )

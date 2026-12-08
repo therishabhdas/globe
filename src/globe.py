@@ -75,17 +75,22 @@ class EarthGlobeRenderer:
         # Subtle atmospheric rim glow near the limb.
         self._rim = np.power(np.clip(1.0 - self._nz, 0.0, 1.0), 3.2) * 0.45
 
-    def render(self, yaw: float = 0.0, pitch: float = 0.0) -> np.ndarray:
+    def render(self, yaw: float = 0.0, pitch: float = 0.0, roll: float = 0.0) -> np.ndarray:
         """Render the 3D Earth sphere at internal_size x internal_size as BGRA."""
+        cos_r = math.cos(-roll)
+        sin_r = math.sin(-roll)
         cos_p = math.cos(pitch)
         sin_p = math.sin(pitch)
         cos_y = math.cos(yaw)
         sin_y = math.sin(yaw)
 
-        # Rotate view-space normals by pitch (X-axis) then yaw (Y-axis).
-        ny_p = self._ny * cos_p - self._nz * sin_p
-        nz_p = self._ny * sin_p + self._nz * cos_p
-        nx_p = self._nx
+        # Rotate view-space normals by roll (Z-axis), then pitch (X-axis), then yaw (Y-axis).
+        nx_r = self._nx * cos_r - self._ny * sin_r
+        ny_r = self._nx * sin_r + self._ny * cos_r
+
+        ny_p = ny_r * cos_p - self._nz * sin_p
+        nz_p = ny_r * sin_p + self._nz * cos_p
+        nx_p = nx_r
 
         rx = nx_p * cos_y + nz_p * sin_y
         ry = ny_p
@@ -129,13 +134,14 @@ class EarthGlobeRenderer:
         radius_px: float,
         yaw: float = 0.0,
         pitch: float = 0.0,
+        roll: float = 0.0,
     ) -> np.ndarray:
         """Render and alpha-composite the globe onto frame_bgr with edge clipping."""
         if frame_bgr is None or frame_bgr.size == 0 or radius_px < 0.0:
             return frame_bgr
 
         diameter = max(1, int(round(radius_px * 2.0)))
-        globe_bgra = self.render(yaw=yaw, pitch=pitch)
+        globe_bgra = self.render(yaw=yaw, pitch=pitch, roll=roll)
         if diameter != self.internal_size:
             interp = cv2.INTER_AREA if diameter < self.internal_size else cv2.INTER_LINEAR
             globe_bgra = cv2.resize(globe_bgra, (diameter, diameter), interpolation=interp)
