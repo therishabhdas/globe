@@ -9,8 +9,8 @@ import numpy as np
 
 from HandTrackingModule import HandTracker
 from src.globe import EarthGlobeRenderer
-from src.interaction import TwoHandGlobeController
-from src.rotation import GlobeRotationController
+from src.interaction import FistContextInteractionController
+from src.rotation import ContextRotationController
 
 WINDOW_NAME = "3D Earth Globe"
 
@@ -63,11 +63,9 @@ def run_app(camera_index: int = 0) -> None:
     try:
         tracker = HandTracker(num_hands=2)
         renderer = EarthGlobeRenderer()
-        controller = TwoHandGlobeController()
-        rotation_controller = GlobeRotationController()
+        controller = FistContextInteractionController()
+        rotation_controller = ContextRotationController()
 
-        yaw = 0.0
-        pitch = 0.2
         last_time = time.monotonic()
 
         cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
@@ -90,7 +88,6 @@ def run_app(camera_index: int = 0) -> None:
                 continue
             consecutive_failures = 0
 
-            frame = cv2.flip(frame, 1)
             height, width = frame.shape[:2]
             now = time.monotonic()
             dt = now - last_time
@@ -100,22 +97,22 @@ def run_app(camera_index: int = 0) -> None:
             hands = tracker.detect(frame, timestamp_ms)
             tracker.draw_hands(frame, hands)
 
-            transform = controller.update(
+            state = controller.update(
                 hands,
                 frame_width=width,
                 frame_height=height,
             )
-            roll = rotation_controller.update(
-                transform.visible,
-                transform.pinch_a,
-                transform.pinch_b,
+            yaw, pitch, roll = rotation_controller.update(
+                is_globe_visible=state.visible,
+                mode=state.mode,
+                right_pinch_point=state.right_pinch_point,
                 dt=dt,
             )
-            if transform.visible:
+            if state.visible:
                 renderer.composite_onto_frame(
                     frame,
-                    center_xy=transform.center_px,
-                    radius_px=transform.radius_px,
+                    center_xy=state.center_px,
+                    radius_px=state.radius_px,
                     yaw=yaw,
                     pitch=pitch,
                     roll=roll,
@@ -136,8 +133,6 @@ def run_app(camera_index: int = 0) -> None:
             if key in (ord("r"), ord("R")):
                 controller.reset()
                 rotation_controller.reset()
-                yaw = 0.0
-                pitch = 0.2
     finally:
         cap.release()
         if tracker is not None:

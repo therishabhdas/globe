@@ -17,11 +17,13 @@ class EarthGlobeRenderer:
         texture_path: str | Path = DEFAULT_TEXTURE_PATH,
         internal_size: int = 256,
         light_direction: tuple[float, float, float] = (-0.5, -0.4, 0.75),
+        axial_tilt_deg: float = 23.44,
     ) -> None:
         if internal_size < 16:
             raise ValueError(f"internal_size must be >= 16, got {internal_size}")
 
         self.internal_size = internal_size
+        self.axial_tilt_rad = math.radians(axial_tilt_deg)
         self.texture_bgr = self._load_texture(texture_path)
         self.tex_h, self.tex_w = self.texture_bgr.shape[:2]
 
@@ -77,24 +79,26 @@ class EarthGlobeRenderer:
 
     def render(self, yaw: float = 0.0, pitch: float = 0.0, roll: float = 0.0) -> np.ndarray:
         """Render the 3D Earth sphere at internal_size x internal_size as BGRA."""
-        cos_r = math.cos(-roll)
-        sin_r = math.sin(-roll)
         cos_p = math.cos(pitch)
         sin_p = math.sin(pitch)
-        cos_y = math.cos(yaw)
-        sin_y = math.sin(yaw)
+        cos_t = math.cos(-self.axial_tilt_rad)
+        sin_t = math.sin(-self.axial_tilt_rad)
+        cos_spin = math.cos(yaw - roll)
+        sin_spin = math.sin(yaw - roll)
 
-        # Rotate view-space normals by roll (Z-axis), then pitch (X-axis), then yaw (Y-axis).
-        nx_r = self._nx * cos_r - self._ny * sin_r
-        ny_r = self._nx * sin_r + self._ny * cos_r
+        # Apply viewing pitch (X-axis), then un-tilt by -axial_tilt (Z-axis)
+        # so the tilted north-south axis aligns with Y, then spin around Y.
+        ny_p = self._ny * cos_p - self._nz * sin_p
+        nz_p = self._ny * sin_p + self._nz * cos_p
+        nx_p = self._nx
 
-        ny_p = ny_r * cos_p - self._nz * sin_p
-        nz_p = ny_r * sin_p + self._nz * cos_p
-        nx_p = nx_r
+        nx_t = nx_p * cos_t - ny_p * sin_t
+        ny_t = nx_p * sin_t + ny_p * cos_t
+        nz_t = nz_p
 
-        rx = nx_p * cos_y + nz_p * sin_y
-        ry = ny_p
-        rz = -nx_p * sin_y + nz_p * cos_y
+        rx = nx_t * cos_spin + nz_t * sin_spin
+        ry = ny_t
+        rz = -nx_t * sin_spin + nz_t * cos_spin
 
         # Spherical equirectangular mapping.
         lon = np.arctan2(rx, rz)

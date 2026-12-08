@@ -21,6 +21,34 @@ def test_globe_render_shape_alpha_and_rotation():
     img_roll = renderer.render(yaw=0.0, pitch=0.0, roll=0.8)
     assert not np.array_equal(img0[:, :, :3], img_roll[:, :, :3])
 
+    img_neg_roll = renderer.render(yaw=0.0, pitch=0.0, roll=-0.8)
+    assert not np.array_equal(img0[:, :, :3], img_neg_roll[:, :, :3])
+    assert not np.array_equal(img_roll[:, :, :3], img_neg_roll[:, :, :3])
+
+
+def test_globe_axial_tilt_keeps_poles_on_tilted_axis(tmp_path):
+    # Texture with distinct north/south polar caps (top/bottom 10%) and striped equator.
+    tex = np.zeros((100, 200, 3), dtype=np.uint8)
+    tex[:10, :, 0] = 255   # North pole: blue
+    tex[90:, :, 2] = 255   # South pole: red
+    tex[10:90, :100, 1] = 255  # Western hemisphere: green
+    tex_path = tmp_path / "axial.png"
+    cv2.imwrite(str(tex_path), tex)
+
+    renderer = EarthGlobeRenderer(texture_path=tex_path, internal_size=101, axial_tilt_deg=23.44)
+    img_a = renderer.render(yaw=0.0, pitch=0.0, roll=0.0)
+    img_b = renderer.render(yaw=0.0, pitch=0.0, roll=1.5)
+
+    # Equatorial regions change as Earth spins around its tilted axis.
+    assert not np.array_equal(img_a[:, :, :3], img_b[:, :, :3])
+
+    # Tilted north pole position on screen: x = 50 + 50*sin(23.44°), y = 50 - 50*cos(23.44°).
+    tilt = np.radians(23.44)
+    nx_px = int(round(50 + 45 * np.sin(tilt)))
+    ny_px = int(round(50 - 45 * np.cos(tilt)))
+    assert img_a[ny_px, nx_px, 0] > img_a[ny_px, nx_px, 2]
+    assert img_b[ny_px, nx_px, 0] > img_b[ny_px, nx_px, 2]
+
 
 def test_globe_composite_clips_at_frame_edges():
     renderer = EarthGlobeRenderer(texture_path=DEFAULT_TEXTURE_PATH, internal_size=64)

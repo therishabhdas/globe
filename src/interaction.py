@@ -2,142 +2,182 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Sequence
+from typing import Literal, Sequence
 
+from src.fist import compute_fist_center_and_size, is_closed_fist
 from src.pinch import PinchDetector
+
+InteractionMode = Literal["none", "scale", "rotate"]
 
 
 @dataclass(frozen=True)
-class GlobeTransform:
-    """Computed visibility, center (pixels), and radius (pixels) of the globe."""
+class InteractionState:
+    """Computed globe transform and right-hand context-sensitive mode."""
 
     visible: bool
     center_px: tuple[float, float]
     radius_px: float
-    pinch_a: tuple[float, float] | None = None
-    pinch_b: tuple[float, float] | None = None
+    mode: InteractionMode
+    right_pinch_point: tuple[float, float] | None
 
 
-def compute_two_hand_target(
-    pinch_a: tuple[float, float],
-    pinch_b: tuple[float, float],
-    frame_width: int,
-    frame_height: int,
-    scale_factor: float = 0.45,
-    max_radius_px: float = 320.0,
-) -> tuple[tuple[float, float], float]:
-    """Compute target (center_px, radius_px) from two normalized pinch points."""
-    if frame_width <= 0 or frame_height <= 0:
-        raise ValueError("frame_width and frame_height must be positive.")
-
-    ax = pinch_a[0] * frame_width
-    ay = pinch_a[1] * frame_height
-    bx = pinch_b[0] * frame_width
-    by = pinch_b[1] * frame_height
-
-    center = (0.5 * (ax + bx), 0.5 * (ay + by))
-    distance = math.hypot(bx - ax, by - ay)
-    radius = min(max_radius_px, max(0.0, distance * scale_factor))
-    return center, radius
-
-
-class TwoHandGlobeController:
-    """Controls globe visibility, smoothed position, and smoothed scale from two hands."""
+class FistContextInteractionController:
+    """Left closed fist anchors globe; right pinch scales (near) or rotates (far)."""
 
     def __init__(
         self,
         smoothing: float = 0.35,
-        enter_threshold: float = 0.35,
-        exit_threshold: float = 0.48,
-        scale_factor: float = 0.45,
+        scale_factor: float = 0.9,
         max_radius_px: float = 320.0,
         position_deadzone_px: float = 2.0,
         radius_deadzone_px: float = 1.5,
+        enter_scale_dist: float = 0.22,
+        exit_scale_dist: float = 0.28,
+        scale_sensitivity: float = 2.0,
+        min_manual_scale: float = 0.2,
+        max_manual_scale: float = 3.0,
+        pinch_scale_deadzone: float = 0.01,
+        pinch_enter_threshold: float = 0.35,
+        pinch_exit_threshold: float = 0.48,
     ) -> None:
         if not 0.0 < smoothing <= 1.0:
             raise ValueError(f"smoothing must be in (0, 1], got {smoothing}")
+        if enter_scale_dist >= exit_scale_dist:
+            raise ValueError("enter_scale_dist must be < exit_scale_dist for hysteresis.")
 
         self.smoothing = smoothing
         self.scale_factor = scale_factor
         self.max_radius_px = max_radius_px
         self.position_deadzone_px = position_deadzone_px
         self.radius_deadzone_px = radius_deadzone_px
+        self.enter_scale_dist = enter_scale_dist
+        self.exit_scale_dist = exit_scale_dist
+        self.scale_sensitivity = scale_sensitivity
+        self.min_manual_scale = min_manual_scale
+        self.max_manual_scale = max_manual_scale
+        self.pinch_scale_deadzone = pinch_scale_deadzone
 
-        self._detectors = [
-            PinchDetector(enter_threshold=enter_threshold, exit_threshold=exit_threshold),
-            PinchDetector(enter_threshold=enter_threshold, exit_threshold=exit_threshold),
-        ]
+        self._right_pinch = PinchDetector(
+            enter_threshold=pinch_enter_threshold,
+            exit_threshold=pinch_exit_threshold,
+        )
         self._center_px: tuple[float, float] | None = None
         self._radius_px: float | None = None
+        self._manual_scale: float = 1.0
+        self._mode: InteractionMode = "none"
+        self._prev_pinch_dist: float | None = None
 
     def reset(self) -> None:
-        """Reset pinch detectors and smoothed transform state."""
-        for detector in self._detectors:
-            detector.reset()
+        """Reset all tracking, mode, and smoothed transform state."""
+        self._right_pinch.reset()
         self._center_px = None
         self._radius_px = None
+        self._manual_scale = 1.0
+        self._mode = "none"
+        self._prev_pinch_dist = None
 
     @staticmethod
-    def _assign_hands_by_handedness(
+    def _find_hands_by_handedness(
         hands: Sequence,
     ) -> tuple[Sequence[Sequence[float]] | None, Sequence[Sequence[float]] | None]:
-        """Assign up to two hands to (left_slot, right_slot) using handedness with fallback."""
-        slots: list[Sequence[Sequence[float]] | None] = [None, None]
-        unassigned: list[Sequence[Sequence[float]]] = []
+        left_lms: Sequence[Sequence[float]] | None = None
+        right_lms: Sequence[Sequence[float]] | None = None
 
-        for hand in hands[:2]:
-            lms = getattr(hand, "landmarks", hand)
+        for hand in hands:
             label = getattr(hand, "handedness", "Unknown")
-            if label == "Left" and slots[0] is None:
-                slots[0] = lms
-            elif label == "Right" and slots[1] is None:
-                slots[1] = lms
-            else:
-                unassigned.append(lms)
+            lms = getattr(hand, "landmarks", hand)
+            if label == "Left" and left_lms is None:
+                left_lms = lms
+            elif label == "Right" and right_lms is None:
+                right_lms = lms
 
-        for lms in unassigned:
-            if slots[0] is None:
-                slots[0] = lms
-            elif slots[1] is None:
-                slots[1] = lms
+        return left_lms, right_lms
 
-        return slots[0], slots[1]
+    def _select_mode(
+        self,
+        right_active: bool,
+        right_point: tuple[float, float] | None,
+        fist_center_px: tuple[float, float],
+        frame_width: int,
+        frame_height: int,
+    ) -> InteractionMode:
+        if not right_active or right_point is None:
+            return "none"
+
+        fist_nx = fist_center_px[0] / frame_width
+        fist_ny = fist_center_px[1] / frame_height
+        aspect_ratio = frame_width / frame_height
+        dist = math.hypot(
+            (right_point[0] - fist_nx) * aspect_ratio,
+            right_point[1] - fist_ny,
+        )
+
+        if self._mode == "scale":
+            return "rotate" if dist > self.exit_scale_dist else "scale"
+        if self._mode == "rotate":
+            return "scale" if dist < self.enter_scale_dist else "rotate"
+        return "scale" if dist < self.enter_scale_dist else "rotate"
 
     def update(
         self,
         hands: Sequence,
         frame_width: int,
         frame_height: int,
-    ) -> GlobeTransform:
-        """Update controller state from detected hands and return GlobeTransform."""
+    ) -> InteractionState:
+        """Update interaction state from detected hands."""
         if frame_width <= 0 or frame_height <= 0:
             raise ValueError("frame_width and frame_height must be positive.")
 
-        left_lms, right_lms = self._assign_hands_by_handedness(hands)
-        if left_lms is None or right_lms is None:
-            self._detectors[0].update(left_lms)
-            self._detectors[1].update(right_lms)
-            self._center_px = None
-            self._radius_px = None
-            return GlobeTransform(visible=False, center_px=(0.0, 0.0), radius_px=0.0)
-
         aspect_ratio = frame_width / frame_height
-        res_a = self._detectors[0].update(left_lms, aspect_ratio=aspect_ratio)
-        res_b = self._detectors[1].update(right_lms, aspect_ratio=aspect_ratio)
+        left_lms, right_lms = self._find_hands_by_handedness(hands)
 
-        if not (res_a.is_pinching and res_b.is_pinching):
+        right_res = self._right_pinch.update(right_lms, aspect_ratio=aspect_ratio)
+        right_active = right_res.is_pinching
+        right_point = right_res.pinch_point if right_active else None
+
+        if left_lms is None or not is_closed_fist(left_lms, aspect_ratio=aspect_ratio):
             self._center_px = None
             self._radius_px = None
-            return GlobeTransform(visible=False, center_px=(0.0, 0.0), radius_px=0.0)
+            self._mode = "none"
+            self._prev_pinch_dist = None
+            return InteractionState(
+                visible=False,
+                center_px=(0.0, 0.0),
+                radius_px=0.0,
+                mode="none",
+                right_pinch_point=right_point,
+            )
 
-        target_center, target_radius = compute_two_hand_target(
-            res_a.pinch_point,
-            res_b.pinch_point,
-            frame_width=frame_width,
-            frame_height=frame_height,
-            scale_factor=self.scale_factor,
-            max_radius_px=self.max_radius_px,
+        target_center, fist_width_px = compute_fist_center_and_size(
+            left_lms, frame_width=frame_width, frame_height=frame_height
         )
+
+        new_mode = self._select_mode(
+            right_active, right_point, target_center, frame_width, frame_height
+        )
+        if new_mode != self._mode:
+            self._mode = new_mode
+            self._prev_pinch_dist = None
+
+        if self._mode == "scale":
+            if self._prev_pinch_dist is None:
+                self._prev_pinch_dist = right_res.normalized_distance
+            else:
+                d_pinch = right_res.normalized_distance - self._prev_pinch_dist
+                self._prev_pinch_dist = right_res.normalized_distance
+                if abs(d_pinch) >= self.pinch_scale_deadzone:
+                    self._manual_scale = max(
+                        self.min_manual_scale,
+                        min(
+                            self.max_manual_scale,
+                            self._manual_scale + d_pinch * self.scale_sensitivity,
+                        ),
+                    )
+        else:
+            self._prev_pinch_dist = None
+
+        base_radius = max(0.0, fist_width_px * self.scale_factor)
+        target_radius = min(self.max_radius_px, base_radius * self._manual_scale)
 
         if self._center_px is None or self._radius_px is None:
             self._center_px = target_center
@@ -155,16 +195,13 @@ class TwoHandGlobeController:
                     self._center_px[0] + a * (target_center[0] - self._center_px[0]),
                     self._center_px[1] + a * (target_center[1] - self._center_px[1]),
                 )
-            if (
-                target_radius == 0.0
-                or abs(target_radius - self._radius_px) >= self.radius_deadzone_px
-            ):
+            if abs(target_radius - self._radius_px) >= self.radius_deadzone_px:
                 self._radius_px = self._radius_px + a * (target_radius - self._radius_px)
 
-        return GlobeTransform(
+        return InteractionState(
             visible=True,
             center_px=self._center_px,
             radius_px=self._radius_px,
-            pinch_a=res_a.pinch_point,
-            pinch_b=res_b.pinch_point,
+            mode=self._mode,
+            right_pinch_point=right_point,
         )

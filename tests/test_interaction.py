@@ -1,149 +1,124 @@
 import pytest
 
 from HandTrackingModule import HandLandmarks
-from src.interaction import TwoHandGlobeController, compute_two_hand_target
+from src.fist import is_closed_fist
+from src.interaction import FistContextInteractionController
 
 
-def _make_hand(pinch_x: float, pinch_y: float, pinch_gap: float = 0.01):
-    lms = [(0.0, 0.0, 0.0)] * 21
-    lms[0] = (pinch_x, pinch_y + 0.3, 0.0)
-    lms[9] = (pinch_x, pinch_y + 0.1, 0.0)  # palm size = 0.2
-    lms[4] = (pinch_x - pinch_gap * 0.5, pinch_y, 0.0)
-    lms[8] = (pinch_x + pinch_gap * 0.5, pinch_y, 0.0)
+def _make_closed_fist(cx: float = 0.5, cy: float = 0.5, fist_width: float = 0.12):
+    lms = [(cx, cy, 0.0)] * 21
+    lms[0] = (cx, cy + 0.15, 0.0)
+    lms[5] = (cx - fist_width * 0.5, cy, 0.0)
+    lms[9] = (cx, cy, 0.0)
+    lms[13] = (cx + fist_width * 0.25, cy, 0.0)
+    lms[17] = (cx + fist_width * 0.5, cy, 0.0)
+    for mcp, tip in ((5, 8), (9, 12), (13, 16), (17, 20)):
+        lms[tip] = (lms[mcp][0], cy + 0.05, 0.0)  # Curled toward wrist
     return lms
 
 
-def test_compute_two_hand_target_midpoint_and_clamped_radius():
-    center, radius = compute_two_hand_target(
-        (0.25, 0.5),
-        (0.75, 0.5),
-        frame_width=800,
-        frame_height=600,
-        scale_factor=0.5,
-        max_radius_px=300.0,
+def _make_open_hand(cx: float = 0.5, cy: float = 0.5, width: float = 0.12):
+    lms = [(cx, cy, 0.0)] * 21
+    lms[0] = (cx, cy + 0.15, 0.0)
+    lms[5] = (cx - width * 0.5, cy, 0.0)
+    lms[8] = (cx - width * 0.5, cy - 0.20, 0.0)
+    lms[9] = (cx, cy, 0.0)
+    lms[12] = (cx, cy - 0.22, 0.0)
+    lms[13] = (cx + width * 0.25, cy, 0.0)
+    lms[16] = (cx + width * 0.25, cy - 0.20, 0.0)
+    lms[17] = (cx + width * 0.5, cy, 0.0)
+    lms[20] = (cx + width * 0.5, cy - 0.18, 0.0)
+    return lms
+
+
+def _make_right_pinch(px: float, py: float, gap: float = 0.01) -> HandLandmarks:
+    lms = [(px, py, 0.0)] * 21
+    lms[0] = (px, py + 0.3, 0.0)
+    lms[9] = (px, py + 0.1, 0.0)  # palm size = 0.2
+    lms[4] = (px - gap * 0.5, py, 0.0)
+    lms[8] = (px + gap * 0.5, py, 0.0)
+    return HandLandmarks(landmarks=tuple(lms), handedness="Right")
+
+
+def test_fist_detection_and_open_hand_rejection():
+    assert is_closed_fist(_make_closed_fist()) is True
+    assert is_closed_fist(_make_open_hand()) is False
+    assert is_closed_fist(None) is False
+    assert is_closed_fist([(0.0, 0.0, 0.0)] * 10) is False
+
+
+def test_fist_positioning_and_proportional_initial_size():
+    small_fist = HandLandmarks(landmarks=tuple(_make_closed_fist(0.3, 0.4, fist_width=0.1)), handedness="Left")
+    large_fist = HandLandmarks(landmarks=tuple(_make_closed_fist(0.7, 0.6, fist_width=0.2)), handedness="Left")
+
+    ctrl = FistContextInteractionController(smoothing=1.0, scale_factor=1.0)
+    s1 = ctrl.update([small_fist], 1000, 500)
+    assert s1.visible is True
+    assert s1.mode == "none"
+    assert s1.radius_px == pytest.approx(100.0)
+
+    s2 = ctrl.update([large_fist], 1000, 500)
+    assert s2.visible is True
+    assert s2.radius_px == pytest.approx(200.0)
+    assert s2.center_px[0] > s1.center_px[0]
+
+
+def test_near_fist_scaling_both_directions():
+    left = HandLandmarks(landmarks=tuple(_make_closed_fist(0.5, 0.5, fist_width=0.1)), handedness="Left")
+    ctrl = FistContextInteractionController(
+        smoothing=1.0, scale_factor=1.0, enter_scale_dist=0.25, exit_scale_dist=0.35, pinch_scale_deadzone=0.0
     )
-    assert center == pytest.approx((400.0, 300.0))
-    assert radius == pytest.approx(200.0)
+
+    # Start pinching near fist (gap=0.02 -> norm_dist=0.20 at aspect_ratio=2.0).
+    s0 = ctrl.update([left, _make_right_pinch(0.52, 0.5, gap=0.02)], 1000, 500)
+    assert s0.mode == "scale"
+    r0 = s0.radius_px
+
+    # Separate fingers (gap=0.03 -> norm_dist=0.30) -> enlarges globe.
+    s1 = ctrl.update([left, _make_right_pinch(0.52, 0.5, gap=0.03)], 1000, 500)
+    assert s1.radius_px > r0
+
+    # Bring fingers closer (gap=0.01 -> norm_dist=0.10) -> shrinks globe.
+    s2 = ctrl.update([left, _make_right_pinch(0.52, 0.5, gap=0.01)], 1000, 500)
+    assert s2.radius_px < s1.radius_px
 
 
-def test_compute_two_hand_target_zero_and_proportional_sizing():
-    # Meeting pinch points -> radius 0 (no minimum-size clamp).
-    center, radius_zero = compute_two_hand_target(
-        (0.5, 0.5),
-        (0.5, 0.5),
-        frame_width=800,
-        frame_height=600,
-        scale_factor=0.45,
+def test_far_from_fist_rotation_mode_does_not_change_position_or_size():
+    left = HandLandmarks(landmarks=tuple(_make_closed_fist(0.3, 0.5, fist_width=0.1)), handedness="Left")
+    ctrl = FistContextInteractionController(smoothing=1.0, scale_factor=1.0, enter_scale_dist=0.2, exit_scale_dist=0.25)
+
+    s0 = ctrl.update([left, _make_right_pinch(0.8, 0.5, gap=0.01)], 1000, 500)
+    assert s0.mode == "rotate"
+
+    s1 = ctrl.update([left, _make_right_pinch(0.9, 0.7, gap=0.02)], 1000, 500)
+    assert s1.mode == "rotate"
+    assert s1.center_px == pytest.approx(s0.center_px)
+    assert s1.radius_px == pytest.approx(s0.radius_px)
+
+
+def test_mode_switch_hysteresis_and_no_scale_jump():
+    left = HandLandmarks(landmarks=tuple(_make_closed_fist(0.5, 0.5, fist_width=0.1)), handedness="Left")
+    ctrl = FistContextInteractionController(
+        smoothing=1.0, scale_factor=1.0, enter_scale_dist=0.20, exit_scale_dist=0.30
     )
-    assert center == pytest.approx((400.0, 300.0))
-    assert radius_zero == pytest.approx(0.0)
 
-    # Small separation -> tiny radius below any old minimum clamp.
-    _, radius_small = compute_two_hand_target(
-        (0.49, 0.5),
-        (0.51, 0.5),
-        frame_width=800,
-        frame_height=600,
-        scale_factor=0.45,
-    )
-    assert 0.0 < radius_small < 10.0
+    # Enter scale mode at dist 0.10.
+    s0 = ctrl.update([left, _make_right_pinch(0.55, 0.5, gap=0.02)], 1000, 500)
+    assert s0.mode == "scale"
 
-    # Larger separation -> proportionally larger radius.
-    _, radius_large = compute_two_hand_target(
-        (0.3, 0.5),
-        (0.7, 0.5),
-        frame_width=800,
-        frame_height=600,
-        scale_factor=0.45,
-    )
-    assert radius_large > radius_small
+    # Move to dist 0.24 (between enter and exit) -> stays in scale mode.
+    s1 = ctrl.update([left, _make_right_pinch(0.62, 0.5, gap=0.02)], 1000, 500)
+    assert s1.mode == "scale"
 
+    # Move past exit_scale_dist (0.40) -> switches to rotate mode.
+    s2 = ctrl.update([left, _make_right_pinch(0.70, 0.5, gap=0.02)], 1000, 500)
+    assert s2.mode == "rotate"
 
-def test_two_hand_controller_expand_shrink_and_release():
-    controller = TwoHandGlobeController(smoothing=1.0)
-    hand_a = _make_hand(0.5, 0.5, pinch_gap=0.01)
-    hand_b = _make_hand(0.5, 0.5, pinch_gap=0.01)
+    # Move back to dist 0.24 -> stays in rotate mode due to hysteresis.
+    s3 = ctrl.update([left, _make_right_pinch(0.62, 0.5, gap=0.02)], 1000, 500)
+    assert s3.mode == "rotate"
 
-    # Both pinching at same point -> visible with near-zero radius.
-    t0 = controller.update([hand_a, hand_b], 1000, 500)
-    assert t0.visible is True
-    assert t0.radius_px == pytest.approx(0.0)
-
-    # Move hands apart -> radius increases.
-    hand_a_wide = _make_hand(0.3, 0.5, pinch_gap=0.01)
-    hand_b_wide = _make_hand(0.7, 0.5, pinch_gap=0.01)
-    t_wide = controller.update([hand_a_wide, hand_b_wide], 1000, 500)
-    assert t_wide.visible is True
-    assert t_wide.radius_px > t0.radius_px
-
-    # Move hands closer -> radius decreases.
-    hand_a_close = _make_hand(0.45, 0.5, pinch_gap=0.01)
-    hand_b_close = _make_hand(0.55, 0.5, pinch_gap=0.01)
-    t_close = controller.update([hand_a_close, hand_b_close], 1000, 500)
-    assert t_close.visible is True
-    assert t_close.radius_px < t_wide.radius_px
-
-    # Release either pinch -> hidden.
-    hand_b_open = _make_hand(0.55, 0.5, pinch_gap=0.2)
-    t_rel = controller.update([hand_a_close, hand_b_open], 1000, 500)
-    assert t_rel.visible is False
-
-
-def test_two_hand_controller_visibility_smoothing_and_release():
-    controller = TwoHandGlobeController(smoothing=0.5)
-    hand_a = _make_hand(0.3, 0.5, pinch_gap=0.01)
-    hand_b = _make_hand(0.7, 0.5, pinch_gap=0.01)
-
-    # Single hand -> hidden.
-    assert controller.update([hand_a], 1000, 500).visible is False
-
-    # Both pinching -> visible at midpoint (500, 250).
-    t1 = controller.update([hand_a, hand_b], 1000, 500)
-    assert t1.visible is True
-    assert t1.center_px == pytest.approx((500.0, 250.0))
-
-    # Move hands -> smoothed toward new target.
-    hand_a2 = _make_hand(0.5, 0.5, pinch_gap=0.01)
-    hand_b2 = _make_hand(0.9, 0.5, pinch_gap=0.01)
-    t2 = controller.update([hand_a2, hand_b2], 1000, 500)
-    assert t2.visible is True
-    assert t2.center_px[0] == pytest.approx(600.0)  # 500 + 0.5 * (700 - 500)
-
-    # Release one pinch -> hidden.
-    hand_b_open = _make_hand(0.9, 0.5, pinch_gap=0.2)
-    t3 = controller.update([hand_a2, hand_b_open], 1000, 500)
-    assert t3.visible is False
-
-
-def test_two_hand_controller_invalid_dimensions():
-    controller = TwoHandGlobeController()
-    with pytest.raises(ValueError):
-        controller.update([], 0, 480)
-
-
-def test_two_hand_controller_handedness_order_invariance():
-    controller = TwoHandGlobeController(smoothing=1.0)
-    left_hand = HandLandmarks(landmarks=tuple(_make_hand(0.3, 0.5, pinch_gap=0.01)), handedness="Left")
-    right_hand = HandLandmarks(landmarks=tuple(_make_hand(0.7, 0.5, pinch_gap=0.01)), handedness="Right")
-
-    t1 = controller.update([left_hand, right_hand], 1000, 500)
-    t2 = controller.update([right_hand, left_hand], 1000, 500)
-    assert t1.visible is True and t2.visible is True
-    assert t1.center_px == pytest.approx(t2.center_px)
-    assert t1.radius_px == pytest.approx(t2.radius_px)
-
-
-def test_two_hand_controller_deadzone_stabilizes_micro_jitter():
-    controller = TwoHandGlobeController(
-        smoothing=0.5, position_deadzone_px=5.0, radius_deadzone_px=5.0
-    )
-    h1 = _make_hand(0.3, 0.5, pinch_gap=0.01)
-    h2 = _make_hand(0.7, 0.5, pinch_gap=0.01)
-    t1 = controller.update([h1, h2], 1000, 500)
-
-    # 1px jitter in both hands should be ignored by deadzone.
-    h1_jitter = _make_hand(0.301, 0.5, pinch_gap=0.01)
-    h2_jitter = _make_hand(0.701, 0.5, pinch_gap=0.01)
-    t2 = controller.update([h1_jitter, h2_jitter], 1000, 500)
-    assert t2.center_px == pytest.approx(t1.center_px)
-    assert t2.radius_px == pytest.approx(t1.radius_px)
+    # Re-enter scale mode at dist 0.10 with different gap -> no sudden scale jump on entry frame.
+    s4 = ctrl.update([left, _make_right_pinch(0.55, 0.5, gap=0.03)], 1000, 500)
+    assert s4.mode == "scale"
+    assert s4.radius_px == pytest.approx(s3.radius_px)
